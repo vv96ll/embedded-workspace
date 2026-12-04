@@ -1,10 +1,17 @@
 # Agent adapters
 
-The skill's instructions, templates, and Python helper are agent-neutral. Installation and automatic discovery depend on the host tool; consult its current documentation rather than assuming a universal location or syntax.
+Skill instructions, templates, and `init_workspace.py` are agent-neutral. Discovery paths depend on the host tool:
 
-- Codex: this environment exposes user skills in `~/.codex/skills/<skill-name>/SKILL.md`. Root AGENTS.md is its project guidance entry point. Respect a configured CODEX_HOME or explicitly requested destination.
-- Claude Code: when its documented import syntax applies, a root CLAUDE.md containing `@AGENTS.md` shares the same rule source. Do not assume all Claude desktop modes have Claude Code's filesystem capabilities or loading behavior.
-- For firmware work under Claude Code, when its import syntax applies, firmware/CLAUDE.md can contain `@../AGENTS.md` and `@AGENTS.md` on separate lines. With another firmware directory, adapt the relative path to the actual workspace root. Other agents must load both guidance files explicitly unless their documented hierarchy handles them.
-- Other agents: use their documented project-rule entry point. Prefer an actual supported reference. If only a generated copy is supported, mark it as generated from AGENTS.md and refresh it when the source changes.
+| Agent | Skill Location | Project Rule Entry | Notes |
+|---|---|---|---|
+| Codex | `~/.codex/skills/embedded-workspace/` (or `$CODEX_HOME/skills/`) | `AGENTS.md` | Native hierarchical `AGENTS.md` loading |
+| Claude Code | `~/.claude/skills/embedded-workspace/` or `.claude/skills/embedded-workspace/` | `CLAUDE.md` (`@AGENTS.md`) | `init_workspace.py --adapter claude` generates `@AGENTS.md` in root and `firmware/CLAUDE.md` (relies on native ancestor walk) |
+| Antigravity | `~/.gemini/config/skills/embedded-workspace/` | `AGENTS.md` / workspace rules | Discovers `SKILL.md` automatically from skills directory |
+| Cursor | Tool-documented skills / rules location | `.cursor/rules/` or `AGENTS.md` | Point to `AGENTS.md` rather than duplicating rules |
+| Gemini CLI | Tool-documented skills location | `GEMINI.md` (`@./AGENTS.md`) or `.gemini/settings.json` | Set `{"contextFileName": ["AGENTS.md", "GEMINI.md"]}` in `.gemini/settings.json`, or run `init_workspace.py --adapter gemini` to generate `@./AGENTS.md` in `GEMINI.md` and `firmware/GEMINI.md` |
+| GitHub Copilot | `.github/skills/embedded-workspace/` (if enabled) | `.github/copilot-instructions.md` | Keep concise pointer to root & `firmware/AGENTS.md` |
 
-Do not create adapters for tools that are not requested or in use. Do not invent import directives. If automatic discovery is unavailable, the user can explicitly provide SKILL.md and the workspace's AGENTS.md as instructions. Rules do not override host permissions.
+Rules:
+- Generate tool-specific entry points only when requested or in active use.
+- Do not invent import directives; if only a copied rule file is supported, mark it as generated from `AGENTS.md`.
+- Agents without hierarchical rule loading must explicitly read both root `AGENTS.md` and `firmware/AGENTS.md` for firmware tasks.
