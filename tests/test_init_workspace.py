@@ -48,6 +48,7 @@ class InitWorkspaceTests(unittest.TestCase):
                 'firmware/AGENTS.md',
                 'README.md',
                 '.gitignore',
+                '.gitattributes',
             ],
         )
         for name in mod.CORE_DIRS:
@@ -70,6 +71,22 @@ class InitWorkspaceTests(unittest.TestCase):
         self.assertNotIn('.workspace-ops/', gitignore)
         self.assertNotIn('__pycache__/', gitignore)
 
+        gitattributes_bytes = (self.root / '.gitattributes').read_bytes()
+        self.assertEqual(gitattributes_bytes, mod.DEFAULT_GITATTRIBUTES.encode('utf-8'))
+        self.assertNotIn(b'\r\n', gitattributes_bytes)
+        gitattributes = gitattributes_bytes.decode('utf-8')
+        for rule in (
+            '* text=auto eol=lf',
+            '*.sh text eol=lf',
+            '*.bat text eol=crlf',
+            '*.cmd text eol=crlf',
+            '*.hex -text',
+            '*.s19 -text',
+            '*.srec -text',
+        ):
+            self.assertIn(rule, gitattributes)
+        self.assertEqual((BASE / '.gitattributes').read_text(encoding='utf-8'), mod.DEFAULT_GITATTRIBUTES)
+
     def test_crlf_templates_are_normalized_to_lf(self):
         with mock.patch.object(Path, 'read_bytes', return_value=b'line1\r\nline2\r\n'):
             mod.init_workspace(self.root)
@@ -83,6 +100,7 @@ class InitWorkspaceTests(unittest.TestCase):
             'firmware/AGENTS.md': 'custom firmware rules\n',
             'README.md': 'custom readme\n',
             '.gitignore': 'custom ignore\n',
+            '.gitattributes': 'custom attrs\n',
         }
         for rel, content in custom.items():
             (self.root / rel).write_text(content, encoding='utf-8')
@@ -94,7 +112,8 @@ class InitWorkspaceTests(unittest.TestCase):
 
     def test_dry_run_makes_no_changes(self):
         planned = mod.init_workspace(self.root, dry_run=True)
-        self.assertEqual(len(planned), 9)
+        self.assertEqual(len(planned), 10)
+        self.assertIn('.gitattributes', planned)
         self.assertFalse(self.root.exists())
 
     def test_claude_and_gemini_adapters_deduplication_and_preservation(self):
@@ -123,6 +142,70 @@ class InitWorkspaceTests(unittest.TestCase):
         self.assertEqual(mod.init_workspace(self.root, adapters=['claude', 'gemini']), [])
         self.assertEqual((self.root / 'CLAUDE.md').read_text(encoding='utf-8'), 'custom claude\n')
         self.assertEqual((self.root / 'GEMINI.md').read_text(encoding='utf-8'), 'custom gemini\n')
+
+    def test_reset_rules_updates_managed_files_and_preserves_readme(self):
+        mod.init_workspace(self.root, adapters=['claude', 'gemini'])
+        custom_readme = '# My Board\n\nCustom project index\n'
+        (self.root / 'README.md').write_text(custom_readme, encoding='utf-8')
+        for rel in (
+            'AGENTS.md',
+            'firmware/AGENTS.md',
+            '.gitignore',
+            '.gitattributes',
+            'CLAUDE.md',
+            'firmware/CLAUDE.md',
+            'GEMINI.md',
+            'firmware/GEMINI.md',
+        ):
+            (self.root / rel).write_text(f'outdated {rel}\n', encoding='utf-8')
+
+        created_dry, updated_dry = mod.init_workspace_changes(
+            self.root,
+            dry_run=True,
+            adapters=['claude', 'gemini'],
+            reset_rules=True,
+        )
+        self.assertEqual(created_dry, [])
+        self.assertEqual(
+            updated_dry,
+            [
+                'AGENTS.md',
+                'firmware/AGENTS.md',
+                '.gitignore',
+                '.gitattributes',
+                'CLAUDE.md',
+                'firmware/CLAUDE.md',
+                'GEMINI.md',
+                'firmware/GEMINI.md',
+            ],
+        )
+        self.assertEqual((self.root / 'AGENTS.md').read_text(encoding='utf-8'), 'outdated AGENTS.md\n')
+
+        created_apply, updated_apply = mod.init_workspace_changes(
+            self.root,
+            dry_run=False,
+            adapters=['claude', 'gemini'],
+            reset_rules=True,
+        )
+        self.assertEqual(created_apply, [])
+        self.assertEqual(updated_apply, updated_dry)
+        self.assertEqual((self.root / 'README.md').read_text(encoding='utf-8'), custom_readme)
+        assets = BASE / 'embedded-workspace/assets'
+        self.assertEqual(
+            (self.root / 'AGENTS.md').read_bytes(),
+            (assets / 'AGENTS.md').read_bytes().replace(b'\r\n', b'\n'),
+        )
+        self.assertEqual((self.root / 'CLAUDE.md').read_text(encoding='utf-8'), '@AGENTS.md\n')
+        self.assertEqual((self.root / 'GEMINI.md').read_text(encoding='utf-8'), '@./AGENTS.md\n')
+
+        self.assertEqual(
+            mod.init_workspace_changes(
+                self.root,
+                adapters=['claude', 'gemini'],
+                reset_rules=True,
+            ),
+            ([], []),
+        )
 
     def test_invalid_adapter_raises_value_error(self):
         with self.assertRaises(ValueError):
@@ -206,6 +289,16 @@ class InitWorkspaceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mod.init_workspace(readme_dir_ws, dry_run=dry_run)
                 self.assertEqual(sorted(p.name for p in readme_dir_ws.iterdir()), ['README.md'])
+
+        # 4b. Target .gitattributes collision: .gitattributes is a directory
+        attrs_dir_ws = base / 'attrs-is-dir'
+        attrs_dir_ws.mkdir()
+        (attrs_dir_ws / '.gitattributes').mkdir()
+        for dry_run in (True, False):
+            with self.subTest(case='gitattributes-is-dir', dry_run=dry_run):
+                with self.assertRaises(ValueError):
+                    mod.init_workspace(attrs_dir_ws, dry_run=dry_run)
+                self.assertEqual(sorted(p.name for p in attrs_dir_ws.iterdir()), ['.gitattributes'])
 
         # 5. Symlink loop RuntimeError is converted to ValueError (dry_run and apply)
         loop_ws = base / 'loop-ws'
@@ -354,6 +447,7 @@ class InitWorkspaceTests(unittest.TestCase):
         self.assertTrue((cli_root / 'GEMINI.md').is_file())
         self.assertTrue((cli_root / 'firmware/GEMINI.md').is_file())
         self.assertTrue((cli_root / 'firmware/AGENTS.md').is_file())
+        self.assertTrue((cli_root / '.gitattributes').is_file())
 
         second = subprocess.run(
             [
@@ -372,6 +466,32 @@ class InitWorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertIn('No changes needed', second.stdout)
+
+        # CLI --reset-rules --dry-run and --reset-rules preserve README.md
+        (cli_root / 'AGENTS.md').write_text('stale rules\n', encoding='utf-8')
+        (cli_root / 'README.md').write_text('keep me\n', encoding='utf-8')
+        reset_dry = subprocess.run(
+            [sys.executable, '-B', str(SCRIPT), str(cli_root), '--reset-rules', '--dry-run'],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(reset_dry.returncode, 0, reset_dry.stderr)
+        self.assertIn('Would update', reset_dry.stdout)
+        self.assertIn('~ AGENTS.md', reset_dry.stdout)
+        self.assertEqual((cli_root / 'AGENTS.md').read_text(encoding='utf-8'), 'stale rules\n')
+
+        reset_apply = subprocess.run(
+            [sys.executable, '-B', str(SCRIPT), str(cli_root), '--reset-rules'],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(reset_apply.returncode, 0, reset_apply.stderr)
+        self.assertIn('Updated', reset_apply.stdout)
+        self.assertIn('~ AGENTS.md', reset_apply.stdout)
+        self.assertEqual((cli_root / 'README.md').read_text(encoding='utf-8'), 'keep me\n')
+        self.assertNotEqual((cli_root / 'AGENTS.md').read_text(encoding='utf-8'), 'stale rules\n')
 
         # Error exit code 1 + stderr ERROR:
         blocker = base / 'cli-blocker'

@@ -6,6 +6,7 @@ import os
 from pathlib import Path, PureWindowsPath
 import stat
 import sys
+import tempfile
 from typing import Sequence
 
 CORE_DIRS = ('requirements', 'hardware', 'firmware', 'software', 'docs')
@@ -15,6 +16,15 @@ TEMPLATES = (
     ('workspace-readme.md', 'README.md'),
 )
 DEFAULT_GITIGNORE = '.DS_Store\nThumbs.db\n*.tmp\n*.bak\n~$*\n*.swp\n'
+DEFAULT_GITATTRIBUTES = (
+    '* text=auto eol=lf\n'
+    '*.sh text eol=lf\n'
+    '*.bat text eol=crlf\n'
+    '*.cmd text eol=crlf\n'
+    '*.hex -text\n'
+    '*.s19 -text\n'
+    '*.srec -text\n'
+)
 ADAPTER_FILES = {
     'claude': (
         ('CLAUDE.md', '@AGENTS.md\n'),
@@ -26,6 +36,29 @@ ADAPTER_FILES = {
     ),
 }
 IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003)
+PROTECTED_ON_RESET = frozenset({'README.md'})
+
+
+def _write_atomic(target: Path, content: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=target.parent,
+            prefix=f'.{target.name}.',
+            suffix='.tmp',
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def _is_link(path: Path) -> bool:
@@ -73,12 +106,13 @@ def safe_target(root: Path, relative: str) -> Path:
     return candidate
 
 
-def init_workspace(
+def init_workspace_changes(
     root: Path,
     *,
     dry_run: bool = False,
     adapters: Sequence[str] = (),
-) -> list[str]:
+    reset_rules: bool = False,
+) -> tuple[list[str], list[str]]:
     abs_root = Path(os.path.abspath(root))
     if _is_link(root) or _is_link(abs_root):
         raise ValueError('Workspace root must not be a link')
@@ -125,16 +159,22 @@ def init_workspace(
         for tpl, dst_rel in TEMPLATES
     ]
     file_entries.append(('.gitignore', DEFAULT_GITIGNORE.encode('utf-8')))
+    file_entries.append(('.gitattributes', DEFAULT_GITATTRIBUTES.encode('utf-8')))
     for name in selected_adapters:
         for rel, content in ADAPTER_FILES[name]:
             file_entries.append((rel, content.encode('utf-8')))
 
-    file_targets: list[tuple[str, Path, bytes]] = []
+    file_create_targets: list[tuple[str, Path, bytes]] = []
+    file_update_targets: list[tuple[str, Path, bytes]] = []
     for rel, content in file_entries:
+        rel_posix = Path(rel).as_posix()
         target = safe_target(resolved_root, rel)
         if target.exists():
             if not target.is_file():
                 raise ValueError(f'Expected file, found non-file: {rel}')
+            if reset_rules and rel_posix not in PROTECTED_ON_RESET:
+                if target.read_bytes() != content:
+                    file_update_targets.append((rel_posix, target, content))
         else:
             for parent in target.parents:
                 if parent == resolved_root:
@@ -142,9 +182,10 @@ def init_workspace(
                 if parent.exists() and not parent.is_dir():
                     rel_parent = parent.relative_to(resolved_root).as_posix()
                     raise ValueError(f'Expected directory, found non-directory: {rel_parent}')
-            file_targets.append((Path(rel).as_posix(), target, content))
+            file_create_targets.append((rel_posix, target, content))
 
     created: list[str] = []
+    updated: list[str] = []
     if not dry_run:
         resolved_root.mkdir(parents=True, exist_ok=True)
 
@@ -153,14 +194,35 @@ def init_workspace(
             target.mkdir(parents=True, exist_ok=True)
         created.append(f'{directory}/')
 
-    for rel_posix, target, content in file_targets:
+    for rel_posix, target, content in file_create_targets:
         if not dry_run:
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open('xb') as handle:
                 handle.write(content)
         created.append(rel_posix)
 
-    return created
+    for rel_posix, target, content in file_update_targets:
+        if not dry_run:
+            _write_atomic(target, content)
+        updated.append(rel_posix)
+
+    return created, updated
+
+
+def init_workspace(
+    root: Path,
+    *,
+    dry_run: bool = False,
+    adapters: Sequence[str] = (),
+    reset_rules: bool = False,
+) -> list[str]:
+    created, updated = init_workspace_changes(
+        root,
+        dry_run=dry_run,
+        adapters=adapters,
+        reset_rules=reset_rules,
+    )
+    return created + updated
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -185,25 +247,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=[],
         help='Optional agent adapter entry points to generate',
     )
+    parser.add_argument(
+        '--reset-rules',
+        action='store_true',
+        help='Overwrite managed rule/config files when changed; never overwrites README.md',
+    )
     args = parser.parse_args(argv)
     try:
-        created = init_workspace(
+        created, updated = init_workspace_changes(
             args.root,
             dry_run=args.dry_run,
             adapters=args.adapter,
+            reset_rules=args.reset_rules,
         )
     except (ValueError, OSError) as error:
         print(f'ERROR: {error}', file=sys.stderr)
         return 1
 
-    if not created:
+    if not created and not updated:
         print('No changes needed (existing files preserved).')
         return 0
 
-    prefix = 'Would create' if args.dry_run else 'Created'
+    if updated:
+        prefix = 'Would update' if args.dry_run else 'Updated'
+    else:
+        prefix = 'Would create' if args.dry_run else 'Created'
     print(f'{prefix} in {args.root.resolve()}:')
     for item in created:
         print(f'  + {item}')
+    for item in updated:
+        print(f'  ~ {item}')
     return 0
 
 

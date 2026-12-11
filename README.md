@@ -11,6 +11,7 @@ workspace/
 ├── AGENTS.md
 ├── README.md
 ├── .gitignore
+├── .gitattributes
 ├── requirements/   # Specifications, acceptance criteria
 ├── hardware/       # Schematics, PCB, BOM, manufacturing, datasheets
 ├── firmware/       # Firmware projects
@@ -30,24 +31,28 @@ Clone this repository and copy **only the inner `embedded-workspace/` folder** i
 - **Antigravity**: `~/.gemini/config/skills/embedded-workspace/`
 - **Other agents**: see [agent-adapters.md](embedded-workspace/references/agent-adapters.md), or instruct the agent to read [SKILL.md](embedded-workspace/SKILL.md).
 
-To update an existing installation, run `git pull` in your clone and re-copy `embedded-workspace/` into your agent's skill directory.
+To update an existing installation, ask your agent `"Update embedded-workspace"`, run `python <skill-path>/scripts/update_skill.py --dry-run` (then without `--dry-run`, plus `--prune` if you want to remove obsolete local files), or `git pull` and re-copy `embedded-workspace/`.
 
 ## Usage with an agent
 
-- "Use `embedded-workspace` to initialize this product workspace without creating firmware projects or moving existing files."
-- "Complete `AGENTS.md` and `README.md` for this existing workspace while preserving directory names and Git repositories."
-- "Organize loose root files by purpose, keep new schematic arrivals as `pending`, and update the material index."
+- **Initialize**: "Use `embedded-workspace` to initialize this product workspace without creating firmware projects or moving existing files."
+- **Re-initialize / migrate**: "Re-initialize this existing workspace to merge the latest `AGENTS.md` and `.gitattributes` rules; inspect existing directories and propose migration options before moving anything."
+- **Organize**: "Organize loose root files by purpose, keep new schematic arrivals as `pending`, and update the material index."
+- **Update skill**: "Update `embedded-workspace`."
 
-## CLI initialization
+## CLI tools
 
 ```bash
 python embedded-workspace/scripts/init_workspace.py /path/to/workspace
 python embedded-workspace/scripts/init_workspace.py /path/to/workspace --dry-run
-python embedded-workspace/scripts/init_workspace.py /path/to/workspace --adapter claude
-python embedded-workspace/scripts/init_workspace.py /path/to/workspace --adapter gemini
+python embedded-workspace/scripts/init_workspace.py /path/to/workspace --adapter claude --adapter gemini
+python embedded-workspace/scripts/init_workspace.py /path/to/workspace --reset-rules --dry-run
+
+python /path/to/installed/embedded-workspace/scripts/update_skill.py --dry-run
+python /path/to/installed/embedded-workspace/scripts/update_skill.py
 ```
 
-Existing files are never overwritten. `--adapter claude` adds `CLAUDE.md` and `firmware/CLAUDE.md` importing `@AGENTS.md`; `--adapter gemini` adds `GEMINI.md` and `firmware/GEMINI.md` importing `@./AGENTS.md`.
+Existing files are never overwritten by default; `--reset-rules` updates managed rule/config files when changed and never overwrites `README.md`. Generated `.gitattributes` defaults text files to LF, keeps `.bat`/`.cmd` as CRLF, and marks `.hex`/`.s19`/`.srec` as `-text` to protect firmware checksums. `--adapter claude` adds `CLAUDE.md` and `firmware/CLAUDE.md` importing `@AGENTS.md`; `--adapter gemini` adds `GEMINI.md` and `firmware/GEMINI.md` importing `@./AGENTS.md`.
 
 `init_workspace.py` targets new or standard workspace layouts. For existing workspaces with non-standard directory names (such as `fw/` or `hw/`), let the agent merge targeted templates from `embedded-workspace/assets/` instead of creating parallel folders.
 
