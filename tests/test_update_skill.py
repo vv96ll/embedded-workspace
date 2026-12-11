@@ -1,11 +1,11 @@
 import importlib.util
+import io
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -39,7 +39,7 @@ class UpdateSkillTests(unittest.TestCase):
             target.write_bytes(content)
         return root
 
-    def _run_git(self, cwd: Path, *args: str) -> None:
+    def _run_git(self, cwd: Path, *args: str) -> str:
         result = subprocess.run(
             ['git', *args],
             cwd=cwd,
@@ -49,6 +49,7 @@ class UpdateSkillTests(unittest.TestCase):
         )
         if result.returncode != 0:
             self.fail(f'git {" ".join(args)} failed: {result.stderr or result.stdout}')
+        return result.stdout.strip()
 
     def test_sync_from_local_source_outer_and_inner_and_idempotence(self):
         repo_src = self.base / 'upstream-repo'
@@ -144,6 +145,14 @@ class UpdateSkillTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod.update_skill(target, ref='--orphan')
 
+        with self.assertRaises(ValueError):
+            mod.update_skill(target, source=src, ref='main')
+        err = io.StringIO()
+        with mock.patch.object(sys, 'stderr', err):
+            rc = mod.main(['--target', str(target), '--source', str(src), '--ref', 'main'])
+        self.assertEqual(rc, 1)
+        self.assertIn('--ref cannot be combined with --source', err.getvalue())
+
         with mock.patch.object(mod, '_is_link', side_effect=lambda p: p == target):
             with self.assertRaises(ValueError):
                 mod.update_skill(target, source=src)
@@ -161,51 +170,140 @@ class UpdateSkillTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mod.update_skill(junc, source=src)
 
-    def test_refuses_dirty_git_repo_target(self):
+    def test_refuses_dirty_git_repo_target_scoped_and_allows_dry_run(self):
         if shutil.which('git') is None:
             self.skipTest('git unavailable')
 
         src = self.base / 'src'
         self._make_skill_tree(src)
+        (src / 'assets/AGENTS.md').write_bytes(b'# Updated AGENTS\n')
 
         git_repo = self.base / 'git-installed'
-        skill_dir = git_repo / 'embedded-workspace'
+        skill_dir = git_repo / '.claude/skills/embedded-workspace'
         self._make_skill_tree(skill_dir)
+        (git_repo / 'firmware').mkdir(parents=True)
+        (git_repo / 'firmware/main.c').write_text('int main(void) { return 0; }\n', encoding='utf-8')
         self._run_git(git_repo, 'init', '-b', 'main')
         self._run_git(git_repo, 'config', 'user.email', 'test@example.com')
         self._run_git(git_repo, 'config', 'user.name', 'Test User')
         self._run_git(git_repo, 'add', '.')
         self._run_git(git_repo, 'commit', '-m', 'Initial')
 
-        # Clean git repo is allowed
-        plan = mod.update_skill(skill_dir, source=src)
-        self.assertEqual(plan.added, [])
+        # Unrelated dirty/untracked files outside target skill directory do not block updating
+        (git_repo / 'firmware/main.c').write_text('int main(void) { return 1; }\n', encoding='utf-8')
+        (git_repo / 'firmware/untracked.c').write_text('// wip\n', encoding='utf-8')
+        plan_unrelated = mod.update_skill(skill_dir, source=src)
+        self.assertFalse(plan_unrelated.dirty_git)
+        self.assertEqual(plan_unrelated.updated, ['assets/AGENTS.md'])
+        self._run_git(git_repo, 'add', '.claude/skills/embedded-workspace')
+        self._run_git(git_repo, 'commit', '-m', 'Sync skill')
 
-        # Dirty tracked file is refused
+        # Dirty tracked file inside skill_dir: dry_run previews and warns; apply refuses
         (skill_dir / 'SKILL.md').write_text('local edit\n', encoding='utf-8')
-        with self.assertRaises(ValueError):
-            mod.update_skill(skill_dir, source=src)
+        dry_plan = mod.update_skill(skill_dir, source=src, dry_run=True)
+        self.assertTrue(dry_plan.dirty_git)
+        self.assertEqual(dry_plan.updated, ['SKILL.md'])
+        self.assertEqual((skill_dir / 'SKILL.md').read_text(encoding='utf-8'), 'local edit\n')
 
-    def test_git_clone_update_and_readonly_cleanup(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, 'stdout', out):
+            rc = mod.main(['--target', str(skill_dir), '--source', str(src), '--dry-run'])
+        self.assertEqual(rc, 0)
+        self.assertIn('warning: target has uncommitted Git changes', out.getvalue())
+
+        with self.assertRaises(ValueError):
+            mod.update_skill(skill_dir, source=src, dry_run=False)
+
+    def test_dirty_git_check_fails_closed_on_timeout_and_skips_when_git_missing(self):
+        src = self.base / 'src'
+        self._make_skill_tree(src)
+        target = self.base / 'dst'
+        self._make_skill_tree(target)
+
+        with mock.patch.object(
+            subprocess,
+            'run',
+            side_effect=FileNotFoundError('git not found'),
+        ):
+            plan = mod.update_skill(target, source=src)
+            self.assertFalse(plan.dirty_git)
+
+        with mock.patch.object(
+            subprocess,
+            'run',
+            side_effect=subprocess.TimeoutExpired(cmd=['git'], timeout=5),
+        ):
+            with self.assertRaises(ValueError):
+                mod.update_skill(target, source=src)
+
+    def test_git_fetch_update_branch_tag_full_and_short_sha(self):
         if shutil.which('git') is None:
             self.skipTest('git unavailable')
 
         upstream = self.base / 'upstream'
         self._make_skill_tree(upstream / 'embedded-workspace')
+        (upstream / 'embedded-workspace/assets/AGENTS.md').write_bytes(b'# AGENTS v1\n')
         self._run_git(upstream, 'init', '-b', 'main')
         self._run_git(upstream, 'config', 'user.email', 'test@example.com')
         self._run_git(upstream, 'config', 'user.name', 'Test User')
         self._run_git(upstream, 'add', '.')
-        self._run_git(upstream, 'commit', '-m', 'Initial')
+        self._run_git(upstream, 'commit', '-m', 'Release v1')
+        sha_v1 = self._run_git(upstream, 'rev-parse', 'HEAD')
+        short_v1 = self._run_git(upstream, 'rev-parse', '--short', 'HEAD')
+        self._run_git(upstream, 'tag', 'v1.0.0')
+
+        (upstream / 'embedded-workspace/assets/AGENTS.md').write_bytes(b'# AGENTS v2\n')
+        self._run_git(upstream, 'add', '.')
+        self._run_git(upstream, 'commit', '-m', 'Release v2')
+        short_v2 = self._run_git(upstream, 'rev-parse', '--short', 'HEAD')
 
         target = self.base / 'target'
         self._make_skill_tree(target)
         (target / 'assets/AGENTS.md').write_bytes(b'old agents\n')
 
-        plan = mod.update_skill(target, repo=str(upstream), ref='main', timeout=30)
-        self.assertIsNotNone(plan.source_commit)
-        self.assertEqual(plan.updated, ['assets/AGENTS.md'])
-        self.assertEqual((target / 'assets/AGENTS.md').read_bytes(), b'# AGENTS\n')
+        repo_uri = upstream.as_uri()
+
+        plan_main = mod.update_skill(target, repo=repo_uri, ref='main', timeout=30)
+        self.assertEqual(plan_main.source_commit, short_v2)
+        self.assertEqual((target / 'assets/AGENTS.md').read_bytes(), b'# AGENTS v2\n')
+
+        plan_tag = mod.update_skill(target, repo=repo_uri, ref='v1.0.0', timeout=30)
+        self.assertEqual(plan_tag.source_commit, short_v1)
+        self.assertEqual((target / 'assets/AGENTS.md').read_bytes(), b'# AGENTS v1\n')
+
+        mod.update_skill(target, repo=str(upstream), ref='main', timeout=30)
+        plan_full_sha = mod.update_skill(target, repo=repo_uri, ref=sha_v1, timeout=30)
+        self.assertEqual(plan_full_sha.source_commit, short_v1)
+        self.assertEqual((target / 'assets/AGENTS.md').read_bytes(), b'# AGENTS v1\n')
+
+        mod.update_skill(target, repo=repo_uri, ref='main', timeout=30)
+        plan_short_sha = mod.update_skill(target, repo=repo_uri, ref=short_v1, timeout=30)
+        self.assertEqual(plan_short_sha.source_commit, short_v1)
+        self.assertEqual((target / 'assets/AGENTS.md').read_bytes(), b'# AGENTS v1\n')
+
+    def test_checkout_remote_ref_40_char_fallback_partial_error_and_shared_deadline(self):
+        full_sha = 'a' * 40
+        clone_dir = self.base / 'clone-test'
+
+        # 1. Partial clone failure surfaces partial stderr instead of earlier fetch stderr
+        calls = [
+            subprocess.CompletedProcess(['git'], 0, '', ''),  # init
+            subprocess.CompletedProcess(['git'], 1, '', 'fetch unadvertised sha refused'),
+            subprocess.CompletedProcess(['git'], 128, '', 'partial clone filter unsupported'),
+        ]
+        with mock.patch.object(mod, '_run_git', side_effect=calls):
+            with self.assertRaisesRegex(ValueError, 'partial clone filter unsupported'):
+                mod._checkout_remote_ref('https://example.com/repo.git', full_sha, clone_dir, timeout=30)
+
+        # 2. Shared deadline rejects expired budget across steps
+        with mock.patch('time.monotonic', side_effect=[100.0, 101.0, 111.0]):
+            with mock.patch.object(
+                mod,
+                '_run_git',
+                return_value=subprocess.CompletedProcess(['git'], 0, '', ''),
+            ):
+                with self.assertRaisesRegex(ValueError, 'timed out'):
+                    mod._checkout_remote_ref('https://example.com/repo.git', 'main', clone_dir, timeout=10)
 
     def test_cli_self_update_and_cp1252(self):
         target = self.base / '\u6280\u80fd \u7a7a\u95f4'

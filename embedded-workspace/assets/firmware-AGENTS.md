@@ -20,4 +20,4 @@ Applies together with root `AGENTS.md`; project-local rules take precedence. Age
 ## Build, flash & validation
 
 - Reuse existing build/flash/log scripts; do not introduce a new build system unnecessarily.
-- Use the programmer's built-in verification when flashing; report unavailable hardware checks honestly as `NOT_RUN`, and never treat a passing build or flash verify as proof of board functionality.
+- Use the programmer's built-in verification when flashing (ask before full-chip erase to preserve bootloader, calibration, or NVS/data partitions); report unavailable hardware checks honestly as `NOT_RUN`, and never treat a passing build or flash verify as proof of board functionality.

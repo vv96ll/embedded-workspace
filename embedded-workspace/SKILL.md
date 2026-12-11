@@ -28,7 +28,7 @@ Manage an embedded product workspace containing requirements, hardware, firmware
   2. Organize loose root materials only — leave existing project directories untouched.
   3. Migrate specified directories and files into the standard layout — present the exact `old -> new` plan and cross-directory risks before moving.
 - **Migration safety guardrails** (when the user approves migrating files or directories):
-  - Before moving project or shared directories, check `Makefile`, `CMakeLists.txt`, `*.uvprojx`, `*.ewp`, `*.wvproj`, `*.cproject`, `*.kicad_pro`, scripts, and `.gitmodules` for cross-directory `../` references and flag risks in the proposal.
+  - Before moving project or shared directories, check `Makefile`, `CMakeLists.txt`, `Cargo.toml`, `SConstruct`, `*.uvproj*`, `*.ewp`, `*.wvproj`, `*.cproject`, `*.kicad_pro`, `*.PrjPcb`, scripts, and `.gitmodules` for cross-directory `../` references and flag risks in the proposal.
   - Use `git mv` for tracked items inside the same Git repository; move independent sub-repositories intact (preserving `.git`, warning if submodules need path updates).
   - Never overwrite an existing destination; after moving, update `README.md` and affected relative links, report the full `old -> new` table, and note any IDE project re-open or build verification needed.
 - **Template & rule sync**:
@@ -44,7 +44,7 @@ Manage an embedded product workspace containing requirements, hardware, firmware
 - Move clearly classified items directly with standard file operations, respecting five safety rules:
   1. Never overwrite an existing destination file or folder (guard against silent overwrites such as POSIX `mv`).
   2. Leave protected root items in place: dotfiles and IDE/agent directories (`.git*`, `.vscode/`, `.claude/`, `.cursor/`, `.env*`), `README.md`, `LICENSE`, guidance files, manifests, build files, scripts, and configs.
-  3. Loose non-project folders at root (e.g., `BoardA_Gerber_V2/`, `Datasheets/` without project/repo markers such as `.git/`, `CMakeLists.txt`, `Makefile`, `*.uvprojx`, `*.ioc`, `*.wvproj`, `*.kicad_pro`, `platformio.ini`) may be moved as a unit when clearly classified; folders containing project/repo markers stay in place.
+  3. Loose non-project folders at root (e.g., `BoardA_Gerber_V2/`, `Datasheets/` without project/repo markers such as `.git/`, `CMakeLists.txt`, `Makefile`, `Cargo.toml`, `SConstruct`, `*.uvproj*`, `*.ewp`, `*.ioc`, `*.wvproj`, `*.cproject`, `*.kicad_pro`, `*.PrjPcb`, `platformio.ini`) may be moved as a unit when clearly classified; folders containing project/repo markers stay in place.
   4. Do not unpack archives automatically; leave uncertain or conflicting items in place and report them together.
   5. Check references before moving files linked by projects or scripts.
 - Follow [references/layout.md](references/layout.md) for revision grouping (`current`, `pending`, `superseded`). Support standalone revision-adoption requests (`pending` -> `current`, previous `current` -> `superseded`) in `README.md` (or `docs/materials-index.md`) without requiring file moves.
@@ -53,9 +53,9 @@ Manage an embedded product workspace containing requirements, hardware, firmware
 ## 4. Update this skill
 
 - Locate the active installed skill directory (`<skill-path>`). Do not modify any project workspaces or other agents' installations unless requested.
-- Preview first: `python <skill-path>/scripts/update_skill.py --dry-run` (supports `--source <local-dir>` and `--ref <branch-or-tag>`). Stop if already up to date.
+- Preview first: `python <skill-path>/scripts/update_skill.py --dry-run` (supports `--source <local-dir>` and `--ref <branch-tag-or-commit>`). Stop if already up to date.
 - Apply update: `python <skill-path>/scripts/update_skill.py`. By default local-only files are kept and reported as `extra (kept)`; pass `--prune` only after reviewing the preview and getting user confirmation to delete obsolete local files.
-- If the target is inside a Git repository with uncommitted changes, the script refuses to overwrite; report and stop.
+- If the target skill directory has uncommitted Git changes, the script warns on `--dry-run` and refuses to overwrite; report and stop.
 - Report the source commit, changed files, and any `extra (kept)` files. Remind the user that existing project workspaces can be upgraded separately via **Re-initialize** if desired.
 
 ## Finish

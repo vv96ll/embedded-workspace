@@ -24,6 +24,10 @@ DEFAULT_GITATTRIBUTES = (
     '*.hex -text\n'
     '*.s19 -text\n'
     '*.srec -text\n'
+    '*.bin binary\n'
+    '*.elf binary\n'
+    '*.axf binary\n'
+    '*.uf2 binary\n'
 )
 ADAPTER_FILES = {
     'claude': (

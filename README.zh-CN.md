@@ -52,7 +52,7 @@ python "D:/path/to/installed/embedded-workspace/scripts/update_skill.py" --dry-r
 python "D:/path/to/installed/embedded-workspace/scripts/update_skill.py"
 ```
 
-默认绝不覆盖已有文件；`--reset-rules` 仅在显式重置时更新受管规则/配置文件，且永远不会覆盖 `README.md`。默认生成的 `.gitattributes` 约定文本文件使用 LF、`.bat`/`.cmd` 使用 CRLF，并对 `.hex`/`.s19`/`.srec` 标记 `-text` 以保护固件校验和。`--adapter claude` 会额外生成引用 `@AGENTS.md` 的 `CLAUDE.md` 与 `firmware/CLAUDE.md`，`--adapter gemini` 会额外生成引用 `@./AGENTS.md` 的 `GEMINI.md` 与 `firmware/GEMINI.md`。
+默认绝不覆盖已有文件；`--reset-rules` 仅在显式重置时更新受管规则/配置文件，且永远不会覆盖 `README.md`。`update_skill.py` 还支持 `--ref <branch|tag|sha>` 指定分支/标签/提交，以及 `--prune` 清理旧版残留文件。默认生成的 `.gitattributes` 约定文本文件使用 LF、`.bat`/`.cmd` 使用 CRLF，对 `.hex`/`.s19`/`.srec` 标记 `-text` 并对 `.bin`/`.elf`/`.axf`/`.uf2` 标记 `binary`，以保护固件镜像与校验和。`--adapter claude` 会额外生成引用 `@AGENTS.md` 的 `CLAUDE.md` 与 `firmware/CLAUDE.md`，`--adapter gemini` 会额外生成引用 `@./AGENTS.md` 的 `GEMINI.md` 与 `firmware/GEMINI.md`。
 
 `init_workspace.py` 面向新建或标准目录布局；若已有工作区使用非标准目录名（如 `fw/`、`hw/`），建议让 Agent 基于 `embedded-workspace/assets/` 做定向补齐与合并，而不要创建平行目录。
 

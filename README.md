@@ -52,7 +52,7 @@ python /path/to/installed/embedded-workspace/scripts/update_skill.py --dry-run
 python /path/to/installed/embedded-workspace/scripts/update_skill.py
 ```
 
-Existing files are never overwritten by default; `--reset-rules` updates managed rule/config files when changed and never overwrites `README.md`. Generated `.gitattributes` defaults text files to LF, keeps `.bat`/`.cmd` as CRLF, and marks `.hex`/`.s19`/`.srec` as `-text` to protect firmware checksums. `--adapter claude` adds `CLAUDE.md` and `firmware/CLAUDE.md` importing `@AGENTS.md`; `--adapter gemini` adds `GEMINI.md` and `firmware/GEMINI.md` importing `@./AGENTS.md`.
+Existing files are never overwritten by default; `--reset-rules` updates managed rule/config files when changed and never overwrites `README.md`. `update_skill.py` also accepts `--ref <branch|tag|sha>` to pin a release or commit, and `--prune` to remove obsolete local files. Generated `.gitattributes` defaults text files to LF, keeps `.bat`/`.cmd` as CRLF, marks `.hex`/`.s19`/`.srec` as `-text`, and marks `.bin`/`.elf`/`.axf`/`.uf2` as `binary` to protect firmware images and checksums. `--adapter claude` adds `CLAUDE.md` and `firmware/CLAUDE.md` importing `@AGENTS.md`; `--adapter gemini` adds `GEMINI.md` and `firmware/GEMINI.md` importing `@./AGENTS.md`.
 
 `init_workspace.py` targets new or standard workspace layouts. For existing workspaces with non-standard directory names (such as `fw/` or `hw/`), let the agent merge targeted templates from `embedded-workspace/assets/` instead of creating parallel folders.
 

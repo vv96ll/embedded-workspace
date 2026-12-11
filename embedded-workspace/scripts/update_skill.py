@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Sequence
 
 DEFAULT_REPO = 'https://github.com/vv96ll/embedded-workspace.git'
@@ -22,6 +23,10 @@ IGNORED_SUFFIXES = ('.pyc', '.pyo')
 IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003)
 
 
+class _GitNotFoundError(ValueError):
+    """Raised when the git executable cannot be found on PATH."""
+
+
 @dataclass
 class SyncPlan:
     source_commit: str | None
@@ -30,6 +35,11 @@ class SyncPlan:
     unchanged: list[str]
     extra: list[str]
     pruned: list[str]
+    dirty_git: bool = False
+
+
+def _is_hex_sha(value: str) -> bool:
+    return 7 <= len(value) <= 64 and all(ch in '0123456789abcdefABCDEF' for ch in value)
 
 
 def _is_link(path: Path) -> bool:
@@ -89,7 +99,14 @@ def _validate_git_arg(value: str, label: str) -> str:
     return cleaned
 
 
-def _run_git(args: Sequence[str], *, cwd: Path | None = None, timeout: int) -> subprocess.CompletedProcess[str]:
+def _remaining_timeout(deadline: float, *, cap: float | None = None) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError('git command timed out')
+    return min(remaining, cap) if cap is not None else remaining
+
+
+def _run_git(args: Sequence[str], *, cwd: Path | None = None, timeout: float) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             ['git', *args],
@@ -102,24 +119,26 @@ def _run_git(args: Sequence[str], *, cwd: Path | None = None, timeout: int) -> s
             check=False,
         )
     except FileNotFoundError as error:
-        raise ValueError('git executable is required but was not found on PATH') from error
+        raise _GitNotFoundError('git executable is required but was not found on PATH') from error
     except subprocess.TimeoutExpired as error:
-        raise ValueError(f'git command timed out after {timeout}s') from error
+        raise ValueError(f'git command timed out after {timeout:.0f}s') from error
 
 
-def _check_not_dirty_git_repo(target: Path, timeout: int) -> None:
+def _is_dirty_git_target(target: Path, timeout: float) -> bool:
     try:
         inside = _run_git(['-C', str(target), 'rev-parse', '--is-inside-work-tree'], timeout=timeout)
-    except ValueError:
-        return
+    except _GitNotFoundError:
+        return False
     if inside.returncode != 0 or inside.stdout.strip().lower() != 'true':
-        return
-    status = _run_git(['-C', str(target), 'status', '--porcelain'], timeout=timeout)
-    if status.returncode == 0 and status.stdout.strip():
-        raise ValueError('Target is inside a Git repository with uncommitted changes; commit or stash them first.')
+        return False
+    status = _run_git(['-C', str(target), 'status', '--porcelain', '--', '.'], timeout=timeout)
+    if status.returncode != 0:
+        detail = (status.stderr or status.stdout).strip() or f'exit code {status.returncode}'
+        raise ValueError(f'Failed to inspect Git status for target: {detail}')
+    return bool(status.stdout.strip())
 
 
-def _get_git_short_commit(path: Path, timeout: int) -> str | None:
+def _get_git_short_commit(path: Path, timeout: float) -> str | None:
     try:
         result = _run_git(['-C', str(path), 'rev-parse', '--short', 'HEAD'], timeout=timeout)
     except ValueError:
@@ -128,6 +147,53 @@ def _get_git_short_commit(path: Path, timeout: int) -> str | None:
         commit = result.stdout.strip()
         return commit or None
     return None
+
+
+def _checkout_remote_ref(repo: str, ref: str, clone_dir: Path, *, timeout: int) -> None:
+    deadline = time.monotonic() + timeout
+    clone_dir.mkdir(parents=True, exist_ok=True)
+    init_res = _run_git(['init'], cwd=clone_dir, timeout=_remaining_timeout(deadline, cap=15))
+    if init_res.returncode != 0:
+        detail = (init_res.stderr or init_res.stdout).strip() or f'exit code {init_res.returncode}'
+        raise ValueError(f'Failed to initialize temporary Git repository: {detail}')
+
+    fetch = _run_git(
+        ['-c', 'core.autocrlf=false', 'fetch', '--depth', '1', '--', repo, ref],
+        cwd=clone_dir,
+        timeout=_remaining_timeout(deadline),
+    )
+    if fetch.returncode == 0:
+        checkout = _run_git(
+            ['-c', 'core.autocrlf=false', 'checkout', '--detach', 'FETCH_HEAD'],
+            cwd=clone_dir,
+            timeout=_remaining_timeout(deadline, cap=15),
+        )
+        if checkout.returncode == 0:
+            return
+        detail = (checkout.stderr or checkout.stdout).strip() or f'exit code {checkout.returncode}'
+        raise ValueError(f'Failed to check out {repo} ({ref}): {detail}')
+
+    if _is_hex_sha(ref):
+        _rmtree_force(clone_dir)
+        partial = _run_git(
+            ['-c', 'core.autocrlf=false', 'clone', '--no-checkout', '--filter=blob:none', '--', repo, str(clone_dir)],
+            timeout=_remaining_timeout(deadline),
+        )
+        if partial.returncode != 0:
+            detail = (partial.stderr or partial.stdout).strip() or f'exit code {partial.returncode}'
+            raise ValueError(f'Failed to clone {repo} for {ref}: {detail}')
+        checkout = _run_git(
+            ['-c', 'core.autocrlf=false', 'checkout', '--detach', ref],
+            cwd=clone_dir,
+            timeout=_remaining_timeout(deadline),
+        )
+        if checkout.returncode == 0:
+            return
+        detail = (checkout.stderr or checkout.stdout).strip() or f'exit code {checkout.returncode}'
+        raise ValueError(f'Failed to check out {repo} ({ref}): {detail}')
+
+    detail = (fetch.stderr or fetch.stdout).strip() or f'exit code {fetch.returncode}'
+    raise ValueError(f'Failed to fetch {repo} ({ref}): {detail}')
 
 
 def _resolve_skill_source_dir(source: Path) -> Path:
@@ -202,7 +268,11 @@ def sync_skill_dir(
     ):
         raise ValueError('Source and target skill directories must not be the same or overlap')
 
-    _check_not_dirty_git_repo(resolved_target, timeout=min(timeout, 15))
+    dirty_git = _is_dirty_git_target(resolved_target, timeout=min(timeout, 15))
+    if dirty_git and not dry_run:
+        raise ValueError(
+            'Target skill directory has uncommitted Git changes; commit or stash them first.'
+        )
 
     src_files = _collect_files(resolved_source)
     missing_required = [rel for rel in REQUIRED_SOURCE_FILES if rel not in src_files]
@@ -260,6 +330,7 @@ def sync_skill_dir(
         unchanged=unchanged,
         extra=extra,
         pruned=pruned,
+        dirty_git=dirty_git,
     )
 
 
@@ -268,7 +339,7 @@ def update_skill(
     *,
     source: Path | None = None,
     repo: str = DEFAULT_REPO,
-    ref: str = DEFAULT_REF,
+    ref: str | None = None,
     timeout: int = DEFAULT_TIMEOUT,
     dry_run: bool = False,
     prune: bool = False,
@@ -277,6 +348,8 @@ def update_skill(
         raise ValueError('Timeout must be a positive integer')
 
     if source is not None:
+        if ref is not None:
+            raise ValueError('--ref cannot be combined with --source')
         commit = _get_git_short_commit(source, timeout=min(timeout, 15))
         return sync_skill_dir(
             source,
@@ -288,17 +361,11 @@ def update_skill(
         )
 
     safe_repo = _validate_git_arg(repo, 'repository URL')
-    safe_ref = _validate_git_arg(ref, 'Git ref')
+    safe_ref = _validate_git_arg(DEFAULT_REF if ref is None else ref, 'Git ref')
     tmp_parent = Path(tempfile.mkdtemp(prefix='embedded-workspace-update-'))
     clone_dir = tmp_parent / 'repo'
     try:
-        clone = _run_git(
-            ['clone', '--depth', '1', '--branch', safe_ref, '--single-branch', '--', safe_repo, str(clone_dir)],
-            timeout=timeout,
-        )
-        if clone.returncode != 0:
-            detail = (clone.stderr or clone.stdout).strip() or f'exit code {clone.returncode}'
-            raise ValueError(f'Failed to clone {safe_repo} ({safe_ref}): {detail}')
+        _checkout_remote_ref(safe_repo, safe_ref, clone_dir, timeout=timeout)
         commit = _get_git_short_commit(clone_dir, timeout=min(timeout, 15))
         return sync_skill_dir(
             clone_dir,
@@ -340,8 +407,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         '--ref',
-        default=DEFAULT_REF,
-        help=f'Upstream Git branch or tag (default: {DEFAULT_REF})',
+        default=None,
+        help=f'Upstream Git branch, tag, or commit SHA (default: {DEFAULT_REF})',
     )
     parser.add_argument(
         '--timeout',
@@ -382,6 +449,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print('Already up to date.')
         for item in plan.extra:
             print(f'  ! extra (kept): {item}')
+        if args.dry_run and plan.dirty_git:
+            print('  ! warning: target has uncommitted Git changes (commit or stash before applying)')
         return 0
 
     prefix = 'Would update' if args.dry_run else 'Updated'
@@ -395,6 +464,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.prune:
         for item in plan.extra:
             print(f'  ! extra (kept): {item}')
+    if args.dry_run and plan.dirty_git:
+        print('  ! warning: target has uncommitted Git changes (commit or stash before applying)')
     return 0
 
 

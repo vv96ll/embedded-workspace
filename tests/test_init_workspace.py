@@ -83,6 +83,10 @@ class InitWorkspaceTests(unittest.TestCase):
             '*.hex -text',
             '*.s19 -text',
             '*.srec -text',
+            '*.bin binary',
+            '*.elf binary',
+            '*.axf binary',
+            '*.uf2 binary',
         ):
             self.assertIn(rule, gitattributes)
         self.assertEqual((BASE / '.gitattributes').read_text(encoding='utf-8'), mod.DEFAULT_GITATTRIBUTES)
